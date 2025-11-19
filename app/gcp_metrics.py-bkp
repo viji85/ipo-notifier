@@ -1,0 +1,46 @@
+# gcp_metrics.py
+import time
+from google.cloud import monitoring_v3
+from google.api import label_pb2
+
+client = monitoring_v3.MetricServiceClient()
+
+def write_ipo_scrape_metric(project_id: str, value: int):
+    """
+    Write a single data point to custom.googleapis.com/ipo_scrape_success
+    value: 1 for success, 0 for failure
+    """
+    project_name = f"projects/{project_id}"
+    series = monitoring_v3.TimeSeries()
+    series.metric.type = "custom.googleapis.com/ipo_scrape_success"
+    # optional: add labels to identify job/instance
+    series.metric.labels["job"] = "scraper"
+    # resource: gce_instance for VM (adjust if needed)
+    series.resource.type = "gce_instance"
+    # fill resource labels minimally (compute engine metadata)
+    # for Cloud Run or other resource types, adjust appropriately
+    import requests
+    try:
+        # fetch metadata to populate instance id and zone (fallback safe)
+        metadata_base = "http://metadata.google.internal/computeMetadata/v1"
+        headers = {"Metadata-Flavor": "Google"}
+        instance_id = requests.get(f"{metadata_base}/instance/id", headers=headers, timeout=1).text
+        zone = requests.get(f"{metadata_base}/instance/zone", headers=headers, timeout=1).text.split("/")[-1]
+        series.resource.labels["instance_id"] = instance_id
+        series.resource.labels["zone"] = zone
+    except Exception:
+        # If metadata not available (local dev), leave labels empty or set defaults
+        series.resource.labels["instance_id"] = "local"
+        series.resource.labels["zone"] = "local"
+
+    now = time.time()
+    seconds = int(now)
+    nanos = int((now - seconds) * 10**9)
+    point = monitoring_v3.Point({
+        "interval": {"end_time": {"seconds": seconds, "nanos": nanos}},
+        "value": {"double_value": float(value)},
+    })
+    series.points = [point]
+
+    client.create_time_series(name=project_name, time_series=[series])
+

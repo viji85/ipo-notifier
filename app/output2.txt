@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    cloud.google.com/neg: '{"ingress":true}'
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"v1","kind":"Service","metadata":{"annotations":{},"name":"ipo-notifier","namespace":"default"},"spec":{"ports":[{"port":80,"targetPort":8080}],"selector":{"app":"ipo-notifier"},"type":"LoadBalancer"}}
+  creationTimestamp: "2025-11-08T15:30:26Z"
+  finalizers:
+  - gke.networking.io/l4-netlb-v1
+  - service.kubernetes.io/load-balancer-cleanup
+  labels:
+    app: ipo-notifier
+  name: ipo-notifier
+  namespace: default
+  resourceVersion: "1762775993988175016"
+  uid: 80b95b2d-d824-4b6c-be3c-0db9531a407b
+spec:
+  allocateLoadBalancerNodePorts: true
+  clusterIP: 34.118.230.157
+  clusterIPs:
+  - 34.118.230.157
+  externalTrafficPolicy: Cluster
+  internalTrafficPolicy: Cluster
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+  ports:
+  - name: http
+    nodePort: 30305
+    port: 80
+    protocol: TCP
+    targetPort: 8080
+  - name: metrics
+    nodePort: 31534
+    port: 9000
+    protocol: TCP
+    targetPort: 9000
+  selector:
+    app: ipo-notifier
+  sessionAffinity: None
+  type: LoadBalancer
+status:
+  loadBalancer:
+    ingress:
+    - ip: 34.66.203.174
+      ipMode: VIP

@@ -1,0 +1,51 @@
+# main.py
+import logging, os, json
+from flask import Flask, jsonify, request
+from scraper_playwright import PlayScraper
+from notifier import send_to_all
+from metrics import start_metrics_server
+start_metrics_server(9000)
+
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("ipo-notifier")
+
+app = Flask("ipo-notifier")
+
+# configure scraper
+HEADLESS = os.environ.get("PLAYWRIGHT_HEADLESS","true").lower() != "false"
+scraper = PlayScraper(headless=HEADLESS)
+
+@app.route("/", methods=["GET"])
+def index():
+    return "IPO Notifier - OK"
+
+@app.route("/run-scrape", methods=["POST","GET"])
+def run_scrape():
+    try:
+        logger.info("Starting scrape run...")
+        recs = scraper.scrape_dashboard()
+        enriched = scraper.enrich_with_details(recs, parallel=1)
+        # save CSV snapshot for debug
+        try:
+            df = scraper.to_dataframe(enriched)
+            csv_path = "/tmp/ipo_latest.csv"
+            df.to_csv(csv_path, index=False)
+            logger.info("Saved enriched IPO data to %s", csv_path)
+        except Exception as e:
+            logger.debug("Dataframe save failed: %s", e)
+
+        # prepare messages in emoji style
+        slack_msg = scraper.format_summary(enriched, destination="slack")
+        whatsapp_msg = slack_msg  # reuse same body for now (text)
+
+        results = send_to_all(slack_msg=slack_msg, whatsapp_msg=whatsapp_msg)
+
+        return jsonify({"status":"ok","ipos_found":len(enriched),"notifications":results})
+    except Exception as e:
+        logger.exception("Scrape run failed")
+        return jsonify({"status":"error","reason": str(e)}), 500
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
+

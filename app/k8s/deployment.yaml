@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ipo-notifier
+  labels:
+    app: ipo-notifier
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ipo-notifier
+  template:
+    metadata:
+      labels:
+        app: ipo-notifier
+      annotations:
+        # 👇 These tell Prometheus / Managed Prometheus to scrape port 9000
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9000"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+      - name: notifier
+        image: us-central1-docker.pkg.dev/codeviji1985/ipo-notifier/app:metrics-v1
+        ports:
+          - containerPort: 8080
+          - containerPort: 9000   # 👈 Added this
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 300m
+            memory: 256Mi
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8080
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 8080
+

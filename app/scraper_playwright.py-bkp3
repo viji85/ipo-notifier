@@ -1,0 +1,514 @@
+# scraper_playwright.py
+import logging
+import re
+import json
+from pathlib import Path
+from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright, TimeoutError as PlayTimeout
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+
+logger = logging.getLogger("ipo-notifier.scraper_playwright")
+URL = "https://www.chittorgarh.com/ipo/ipo_dashboard.asp"
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0 Safari/537.36"
+XHR_DUMP_DIR = Path("/tmp/playwright_xhr")
+XHR_DUMP_DIR.mkdir(exist_ok=True)
+
+# -------------------------
+# Helpers: date parsing etc.
+# -------------------------
+def _to_iso(s: str) -> Optional[str]:
+    if not s:
+        return None
+    s = s.strip()
+    for fmt in ("%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%Y-%m-%d", "%d %b"):
+        try:
+            # if format missing year (e.g. "09 Oct"), append current year
+            if re.match(r'^\d{1,2}\s+[A-Za-z]{3}$', s):
+                s2 = f"{s} {datetime.utcnow().year}"
+            else:
+                s2 = s
+            return datetime.strptime(s2, fmt).date().isoformat()
+        except Exception:
+            continue
+    # try generic cleanup: remove parentheses/time and parse
+    s2 = re.sub(r'\(.*\)', '', s).strip()
+    for fmt in ("%d %b %Y", "%d %b", "%d-%b-%Y"):
+        try:
+            if re.search(r'\d{4}', s2) is None and "%Y" in fmt:
+                s2 = f"{s2} {datetime.utcnow().year}"
+            return datetime.strptime(s2, fmt).date().isoformat()
+        except Exception:
+            continue
+    return s  # fallback: return original string
+
+def _parse_bid_date(s: str) -> Optional[str]:
+    if not s:
+        return None
+    # examples: '09 Oct (02:58 PM)' or '04 Nov (05:04 PM)'
+    s = s.strip()
+    # drop time-in-parentheses
+    s2 = re.sub(r'\(.*\)', '', s).strip()
+    # append year if missing
+    if not re.search(r'\b\d{4}\b', s2):
+        s2 = f"{s2} {datetime.utcnow().year}"
+    # try common formats
+    for fmt in ("%d %b %Y", "%d-%b-%Y", "%d/%m/%Y", "%d %B %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s2, fmt).date().isoformat()
+        except Exception:
+            continue
+    return s  # fallback
+
+# -------------------------
+# JSON heuristics + normalizers
+# -------------------------
+def _looks_like_ipo_json(obj: Any) -> bool:
+    """Heuristic: true if JSON contains keywords typical for IPO data."""
+    try:
+        txt = json.dumps(obj).lower()
+    except Exception:
+        try:
+            txt = str(obj).lower()
+        except Exception:
+            return False
+    keywords = ("ipo", "company", "gmp", "price", "issue", "open", "close", "subscription", "bid", "iposubscription")
+    return any(k in txt for k in keywords)
+
+def _normalize_iposubscription_json(obj: dict) -> List[Dict]:
+    """
+    Normalizer for the specific 'IpoSubscriptionList' payload observed on chittorgarh.
+    """
+    results = []
+    arr = obj.get("IpoSubscriptionList") or obj.get("ipoSubscriptionList") or obj.get("IpoList") or []
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        company = item.get("company_name") or item.get("company") or item.get("name") or ""
+        folder = item.get("urlrewrite_folder_name") or item.get("urlrewrite") or item.get("folder") or ""
+        review_link = None
+        if folder:
+            # observed pattern: https://www.chittorgarh.com/ipo/<folder>
+            review_link = f"https://www.chittorgarh.com/ipo/{folder}"
+        bid_date = item.get("bid_date") or item.get("date") or item.get("open_date") or ""
+        open_date_iso = _parse_bid_date(bid_date) if bid_date else None
+        subscription = item.get("bid_value") if item.get("bid_value") is not None else item.get("subscription") or None
+        results.append({
+            "company": company,
+            "issue_type": item.get("issue_type", "") or "",
+            "open_date": open_date_iso,
+            "close_date": None,
+            "price_band": item.get("price_band") or item.get("priceband") or "",
+            "gmp": item.get("gmp") or "",
+            "subscription": subscription,
+            "review_link": review_link,
+            "raw": item
+        })
+    return results
+
+def _normalize_from_json(obj: Any) -> List[Dict]:
+    """
+    Generic JSON normalizer: attempt to find lists of objects and extract fields
+    like company, price, gmp, open/close dates, review link.
+    """
+    results: List[Dict] = []
+    candidates: List[Any] = []
+
+    if isinstance(obj, list):
+        candidates = obj
+    elif isinstance(obj, dict):
+        # prefer known keys that hold lists
+        for key in ("IpoSubscriptionList", "ipoSubscriptionList", "data", "items", "results", "ipoList", "list"):
+            v = obj.get(key)
+            if isinstance(v, list) and v:
+                candidates = v
+                break
+        if not candidates:
+            # flatten any top-level list-valued keys
+            for k, v in obj.items():
+                if isinstance(v, list) and v:
+                    candidates.extend(v)
+            if not candidates:
+                # treat the top-level dict as single candidate record
+                candidates = [obj]
+
+    def extract_fields(item: Any) -> Optional[Dict]:
+        if not isinstance(item, dict):
+            return None
+        company = next((item.get(k) for k in ("company_name", "company", "name", "issuer", "issue_name") if item.get(k)), "") or ""
+        if not company:
+            # try nested
+            for k in item.keys():
+                if isinstance(item[k], dict):
+                    sub = item[k]
+                    company = sub.get("company") or sub.get("name") or company
+                    if company:
+                        break
+        price_band = next((str(item.get(k)) for k in ("price_band", "priceband", "priceRange", "price_range", "price") if item.get(k)), "")
+        gmp = next((str(item.get(k)) for k in ("gmp", "grey_market_premium", "market_price") if item.get(k)), "")
+        open_date = None
+        for dk in ("open_date", "openDate", "start_date", "bid_date", "date"):
+            if dk in item and item[dk]:
+                open_date = _to_iso(str(item[dk]))
+                break
+        close_date = None
+        for dk in ("close_date", "closeDate", "end_date"):
+            if dk in item and item[dk]:
+                close_date = _to_iso(str(item[dk]))
+                break
+        review_link = None
+        for lk in ("review_link", "link", "url", "reviewUrl", "href"):
+            if lk in item and item[lk]:
+                review_link = str(item[lk])
+                break
+        if not any((company, price_band, gmp, open_date)):
+            return None
+        return {
+            "company": company,
+            "issue_type": item.get("issue_type", "") or "",
+            "open_date": open_date,
+            "close_date": close_date,
+            "price_band": price_band or "",
+            "gmp": gmp or "",
+            "subscription": item.get("subscription") or item.get("bid_value") if item.get("subscription") or item.get("bid_value") else None,
+            "review_link": review_link,
+            "raw": item
+        }
+
+    for cand in candidates:
+        rec = extract_fields(cand)
+        if rec:
+            results.append(rec)
+    return results
+
+# -------------------------
+# Main scraper class
+# -------------------------
+class PlayScraper:
+    def format_summary(self, changes: List[Dict], destination: str = "slack") -> str:
+        """
+        Build a notification message similar to the supplied mockup.
+        - changes: list of normalized IPO dicts returned by scrape_dashboard()
+        - destination: "slack" or "whatsapp" (slack uses markdown/bold; whatsapp uses plain text)
+        """
+        import json, math
+        from pathlib import Path
+
+        # file to persist last-known GMP values (company -> last_gmp as float)
+        HISTORY_FILE = Path("/tmp/ipo_gmp_history.json")
+
+        # load previous GMP history (if any)
+        prev_gmp = {}
+        try:
+            if HISTORY_FILE.exists():
+                with HISTORY_FILE.open("r", encoding="utf-8") as fh:
+                    prev_gmp = json.load(fh)
+        except Exception:
+            prev_gmp = {}
+
+        # helper formatters
+        def safe(val):
+            return "" if val is None else str(val)
+
+        def fmt_bold(s: str):
+            return f"*{s}*" if destination == "slack" else s
+
+        def fmt_emoji(name: str):
+            # simple emoji map
+            emap = {
+                "alert": ":rotating_light:",
+                "company": ":office:",
+                "calendar": ":calendar:",
+                "price": ":moneybag:",
+                "gmp": ":chart_with_upwards_trend:",
+                "review": ":star:",
+                "link": ":link:"
+            }
+            return emap.get(name, "")
+
+        lines = []
+        # header
+        if destination == "slack":
+            lines.append(f"{fmt_emoji('alert')} *New IPO Alert*")
+            lines.append("")  # blank line
+        else:
+            lines.append("🚨 New IPO Alert")
+            lines.append("")
+
+        # Build each IPO block
+        for c in changes:
+            company = c.get("company") or "Unknown Company"
+            open_date = c.get("open_date") or ""
+            close_date = c.get("close_date") or ""
+            price_band = c.get("price_band") or ""
+            gmp = c.get("gmp")
+            subscription = c.get("subscription")
+            review_rating = c.get("review_rating") or c.get("rating") or ""  # if you have rating
+            review_note = c.get("review_note") or c.get("review") or ""
+            review_link = c.get("review_link") or ""
+
+            # compute GMP numeric value and delta vs history (if present)
+            gmp_str = ""
+            try:
+                # try to parse numeric value from gmp field (strip non-numeric except dot/minus)
+                if gmp is not None and gmp != "":
+                    gmp_val = float(re.sub(r"[^\d\.-]", "", str(gmp)))
+                else:
+                    gmp_val = None
+            except Exception:
+                gmp_val = None
+
+            delta_str = ""
+            if gmp_val is not None:
+                prev = None
+                try:
+                    prev_raw = prev_gmp.get(company)
+                    if prev_raw is not None:
+                        prev = float(prev_raw)
+                except Exception:
+                    prev = None
+                if prev is not None and not math.isnan(prev):
+                    diff = gmp_val - prev
+                    sign = "+" if diff > 0 else ("-" if diff < 0 else "")
+                    # round to 2 decimals, show as integer if possible
+                    diff_display = int(diff) if float(diff).is_integer() else round(diff, 2)
+                    delta_str = f" ({sign}{diff_display} today)" if diff != 0 else " (0 today)"
+                # prepare gmp display
+                gmp_display = int(gmp_val) if float(gmp_val).is_integer() else round(gmp_val, 2)
+                gmp_str = f"₹{gmp_display}{delta_str}"
+                # update history for company
+                prev_gmp[company] = gmp_val
+            else:
+                # no numeric gmp, maybe text present
+                if gmp:
+                    gmp_str = str(gmp)
+
+            # Build lines per your design
+            # Company line
+            if destination == "slack":
+                lines.append(f"{fmt_emoji('company')} {fmt_bold(company)}")
+            else:
+                lines.append(f"🏢 Company: {company}")
+
+            # Open | Close line
+            if open_date or close_date:
+                if destination == "slack":
+                    od = open_date or ""
+                    cd = close_date or ""
+                    oc = f"Open: {od}" if od else ""
+                    if cd:
+                        oc = f"{oc} | Close: {cd}" if oc else f"Close: {cd}"
+                    lines.append(f"{fmt_emoji('calendar')} {oc}")
+                else:
+                    od = open_date or ""
+                    cd = close_date or ""
+                    if od and cd:
+                        lines.append(f"📅 Open: {od} | Close: {cd}")
+                    elif od:
+                        lines.append(f"📅 Open: {od}")
+                    elif cd:
+                        lines.append(f"📅 Close: {cd}")
+
+            # Price band
+            if price_band:
+                if destination == "slack":
+                    lines.append(f"{fmt_emoji('price')} {price_band}")
+                else:
+                    lines.append(f"💰 Price Band: {price_band}")
+
+            # GMP Trend
+            if gmp_str:
+                if destination == "slack":
+                    lines.append(f"{fmt_emoji('gmp')} GMP Trend: {gmp_str}")
+                else:
+                    lines.append(f"📈 GMP Trend: {gmp_str}")
+
+            # Review rating / note
+            if review_rating or review_note:
+                review_parts = []
+                if review_rating:
+                    review_parts.append(f"{review_rating}/5")
+                if review_note:
+                    review_parts.append(f"({review_note})")
+                if destination == "slack":
+                    lines.append(f"{fmt_emoji('review')} Review: {' '.join(review_parts)}")
+                else:
+                    lines.append(f"⭐ Review: {' '.join(review_parts)}")
+
+            # Review link
+            if review_link:
+                if destination == "slack":
+                    lines.append(f"{fmt_emoji('link')} {review_link}")
+                else:
+                    lines.append(f"🔗 {review_link}")
+
+            # separator between IPOs
+            lines.append("")  # blank line
+
+        # persist updated GMP history
+        try:
+            with HISTORY_FILE.open("w", encoding="utf-8") as fh:
+                json.dump(prev_gmp, fh)
+        except Exception:
+            # do not fail if history can't be saved
+            logger.exception("Failed to persist GMP history")
+
+        # join lines and truncate
+        msg = "\n".join(lines).strip()
+        MAX_LEN = 3000
+        if len(msg) > MAX_LEN:
+            msg = msg[:MAX_LEN - 100] + "\n...(truncated)"
+
+        return msg
+
+    
+ 
+    def __init__(self, cfg=None, headless: bool = True):
+        self.cfg = cfg
+        self.headless = headless
+        # timeout in ms for navigation
+        self.timeout = getattr(cfg, "http_timeout", 45000) if cfg else 45000
+
+    def scrape_dashboard(self) -> List[Dict]:
+        logger.info("Playwright: launching browser to fetch %s", URL)
+        results: List[Dict] = []
+        captured_jsons: List[tuple] = []
+        html_snapshot = ""
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=self.headless)
+            page = browser.new_page(user_agent=DEFAULT_USER_AGENT)
+
+            def on_response(resp):
+                try:
+                    url = resp.url
+                    ct = resp.headers.get("content-type", "")
+                    # attempt to capture JSON bodies
+                    if "application/json" in ct or url.endswith(".json") or "json" in url.lower():
+                        try:
+                            body = resp.text()
+                            safe_name = url.replace("://", "_").replace("/", "_").replace("?", "_")[:200]
+                            path = XHR_DUMP_DIR / (safe_name + ".json")
+                            path.write_text(body, encoding="utf-8")
+                            logger.debug("Saved XHR JSON %s -> %s", url, path)
+                            try:
+                                parsed = json.loads(body)
+                                captured_jsons.append((url, parsed))
+                            except Exception:
+                                # not valid JSON, still saved
+                                pass
+                        except Exception:
+                            logger.debug("Failed to read response body for %s", url, exc_info=True)
+                    else:
+                        # save other interesting XHRs by name if they include keywords
+                        if any(k in url.lower() for k in ("ipo", "gmp", "dashboard", "subscription", "api", "iposubscription")):
+                            try:
+                                body = resp.text()
+                                safe_name = url.replace("://", "_").replace("/", "_").replace("?", "_")[:200]
+                                path = XHR_DUMP_DIR / (safe_name + ".txt")
+                                path.write_text(body, encoding="utf-8")
+                                logger.debug("Saved XHR TXT %s -> %s", url, path)
+                            except Exception:
+                                logger.debug("Failed to save text response for %s", url, exc_info=True)
+                    # also log candidate XHR urls
+                    if any(k in url.lower() for k in ("ipo", "gmp", "dashboard", "subscription", "iposubscription")):
+                        logger.debug("XHR candidate: %s (ct=%s)", url, ct)
+                except Exception:
+                    logger.exception("on_response error")
+
+            page.on("response", on_response)
+
+            try:
+                page.goto(URL, wait_until="networkidle", timeout=self.timeout)
+            except PlayTimeout:
+                logger.warning("Playwright: navigation timed out; continuing with current DOM")
+            # allow extra time for XHRs to complete
+            try:
+                page.wait_for_timeout(6000)
+            except Exception:
+                pass
+
+            html_snapshot = page.content()
+            browser.close()
+
+        # First: examine captured JSONs for known shapes (specific normalizer)
+        for url, obj in captured_jsons:
+            try:
+                if isinstance(obj, dict) and ("IpoSubscriptionList" in obj or "ipoSubscriptionList" in obj):
+                    parsed = _normalize_iposubscription_json(obj)
+                    if parsed:
+                        logger.info("Extracted %d IPO records from IpoSubscription JSON at %s", len(parsed), url)
+                        results.extend(parsed)
+                        # continue scanning to collect more (do not break)
+                        continue
+            except Exception:
+                logger.exception("Error normalizing iposubscription JSON from %s", url)
+
+        # Second: generic JSON heuristics
+        if not results:
+            for url, obj in captured_jsons:
+                try:
+                    if _looks_like_ipo_json(obj):
+                        parsed = _normalize_from_json(obj)
+                        if parsed:
+                            logger.info("Extracted %d IPO records from JSON at %s", len(parsed), url)
+                            results.extend(parsed)
+                except Exception:
+                    logger.exception("Error normalizing JSON from %s", url)
+
+        # Third: fallback to DOM parsing of rendered HTML
+        if not results:
+            logger.info("No IPO-like JSON found; falling back to DOM parsing")
+            soup = BeautifulSoup(html_snapshot, "html.parser")
+            # find candidate tables
+            tables = []
+            for table in soup.find_all("table"):
+                header_text = " ".join([th.get_text(" ", strip=True).lower() for th in table.find_all("th")])
+                if any(k in header_text for k in ("company", "gmp", "price band", "issue", "open", "close")):
+                    tables.append(table)
+            if not tables:
+                # pick the biggest tables as fallback
+                tables = sorted(soup.find_all("table"), key=lambda t: len(t.find_all("tr")), reverse=True)[:2]
+
+            for table in tables:
+                for tr in table.find_all("tr"):
+                    cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+                    if not cols:
+                        continue
+                    text = " ".join(cols).lower()
+                    if len(cols) >= 3 and (re.search(r'\d{1,2}[-/]\w{3}[-/]\d{4}', text) or "gmp" in text or re.search(r'\d+\s*-\s*\d+', text)):
+                        company = cols[0]
+                        price_band = next((c for c in cols if re.search(r'\d+\s*-\s*\d+', c)), "")
+                        gmp = next((c for c in reversed(cols) if re.match(r'^[+-]?\d+(\.\d+)?$', c.strip())), "")
+                        results.append({
+                            "company": company,
+                            "issue_type": cols[1] if len(cols) > 1 else "",
+                            "open_date": None,
+                            "close_date": None,
+                            "price_band": price_band,
+                            "gmp": gmp,
+                            "review_link": None,
+                            "raw": cols
+                        })
+
+        # dedupe by company + open_date
+        seen = set()
+        final: List[Dict] = []
+        for r in results:
+            key = (r.get("company"), r.get("open_date"))
+            if key not in seen:
+                seen.add(key)
+                final.append(r)
+
+        logger.info("Playwright parsed %d entries", len(final))
+        return final
+
+# If someone runs this module directly for debugging:
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    s = PlayScraper(headless=True)
+    recs = s.scrape_dashboard()
+    print("FOUND:", len(recs))
+    for r in recs[:10]:
+        print(json.dumps(r, indent=2, ensure_ascii=False))
+

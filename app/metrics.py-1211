@@ -1,0 +1,23 @@
+# metrics.py
+from prometheus_client import Counter, Histogram, start_http_server
+import time
+import threading
+
+requests_total = Counter('ipo_requests_total', 'Total requests processed')
+request_latency = Histogram('ipo_request_latency_seconds', 'Request latency seconds')
+
+def instrument(func):
+    def wrapper(*args, **kwargs):
+        start = time.time()
+        try:
+            return func(*args, **kwargs)
+        finally:
+            request_latency.observe(time.time() - start)
+            requests_total.inc()
+    return wrapper
+
+def start_metrics_server(port=9000, addr="0.0.0.0"):
+    # runs a background thread to serve /metrics on port 9000
+    t = threading.Thread(target=start_http_server, args=(port,), daemon=True)
+    t.start()
+

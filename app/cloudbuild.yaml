@@ -1,0 +1,39 @@
+steps:
+- name: 'gcr.io/cloud-builders/docker'
+  args:
+    - 'build'
+    - '-t'
+    - '${_REGION}-docker.pkg.dev/$PROJECT_ID/ipo-notifier/app:${_TAG}'
+    - '.'
+
+- name: 'gcr.io/cloud-builders/docker'
+  args:
+    - 'push'
+    - '${_REGION}-docker.pkg.dev/$PROJECT_ID/ipo-notifier/app:${_TAG}'
+
+# Authenticate to GKE (important)
+- name: 'gcr.io/cloud-builders/gcloud'
+  entrypoint: 'bash'
+  args:
+    - '-c'
+    - |
+      # Ensure gcloud uses the project and get credentials for the cluster
+      gcloud config set project $PROJECT_ID
+      gcloud container clusters get-credentials ${_CLUSTER_NAME} --region ${_REGION} --project $PROJECT_ID
+
+# Now run kubectl (the cluster context exists)
+- name: 'gcr.io/cloud-builders/kubectl'
+  entrypoint: 'bash'
+  args:
+    - '-c'
+    - |
+      kubectl set image deployment/ipo-notifier notifier=${_REGION}-docker.pkg.dev/$PROJECT_ID/ipo-notifier/app:${_TAG}
+
+images:
+- '${_REGION}-docker.pkg.dev/$PROJECT_ID/ipo-notifier/app:${_TAG}'
+
+substitutions:
+  _REGION: us-central1
+  _TAG: dev-latest
+  _CLUSTER_NAME: ipo-notifier-cluster
+

@@ -1,0 +1,12 @@
+.git
+__pycache__
+.venv
+venv
+*.pyc
+*.pyo
+*.pyd
+build
+dist
+*.egg-info
+.gcloud
+

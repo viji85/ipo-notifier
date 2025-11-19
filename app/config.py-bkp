@@ -1,0 +1,75 @@
+# config.py
+import os
+import logging
+from dataclasses import dataclass
+# Add at top
+from google.cloud import secretmanager
+
+def get_secret(name):
+    try:
+        client = secretmanager.SecretManagerServiceClient()
+        project_id = os.environ.get("GOOGLE_CLOUD_PROJECT")
+        name = f"projects/{project_id}/secrets/{name}/versions/latest"
+        response = client.access_secret_version(name=name)
+        return response.payload.data.decode("UTF-8")
+    except Exception:
+        return ""
+
+def get_config() -> Config:
+    slack_webhook = get_secret("SLACK_WEBHOOK") or os.environ.get("SLACK_WEBHOOK", "")
+    twilio_sid = get_secret("TWILIO_SID") or os.environ.get("TWILIO_SID", "")
+    twilio_token = get_secret("TWILIO_TOKEN") or os.environ.get("TWILIO_TOKEN", "")
+    twilio_from = get_secret("TWILIO_FROM") or os.environ.get("TWILIO_FROM", "")
+    twilio_to = get_secret("TWILIO_TO") or os.environ.get("TWILIO_TO", "")
+    ...
+
+logger = logging.getLogger("ipo-notifier.config")
+
+@dataclass
+class Config:
+    # HTTP / Scraper
+    http_timeout: int
+    user_agent: str
+    # Notifications
+    slack_webhook: str
+    twilio_sid: str
+    twilio_token: str
+    twilio_from: str
+    twilio_to: str
+    # retries
+    retry_attempts: int
+    retry_backoff: int
+    # misc
+    log_level: int
+    storage_enabled: bool
+
+def get_config() -> Config:
+    # In production, hook GCP Secret Manager here to fetch secrets by name
+    # For local dev, we use env vars directly.
+    http_timeout = int(os.environ.get("HTTP_TIMEOUT", "15"))
+    user_agent = os.environ.get("USER_AGENT", "ipo-notifier-bot/1.0")
+    slack_webhook = os.environ.get("SLACK_WEBHOOK", "")
+    twilio_sid = os.environ.get("TWILIO_SID", "")
+    twilio_token = os.environ.get("TWILIO_TOKEN", "")
+    twilio_from = os.environ.get("TWILIO_FROM", "")
+    twilio_to = os.environ.get("TWILIO_TO", "")
+    retry_attempts = int(os.environ.get("RETRY_ATTEMPTS", "3"))
+    retry_backoff = int(os.environ.get("RETRY_BACKOFF", "2"))
+    log_level = int(os.environ.get("LOG_LEVEL", "20"))  # INFO
+    storage_enabled = os.environ.get("STORAGE_ENABLED", "false").lower() == "true"
+    cfg = Config(
+        http_timeout=http_timeout,
+        user_agent=user_agent,
+        slack_webhook=slack_webhook,
+        twilio_sid=twilio_sid,
+        twilio_token=twilio_token,
+        twilio_from=twilio_from,
+        twilio_to=twilio_to,
+        retry_attempts=retry_attempts,
+        retry_backoff=retry_backoff,
+        log_level=log_level,
+        storage_enabled=storage_enabled
+    )
+    logger.debug("Loaded config: %s", cfg)
+    return cfg
+

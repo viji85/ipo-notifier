@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ipo-notifier-servicemonitor
+  namespace: monitoring         # must be where the prometheus operator expects SMs
+  labels:
+    release: kube-prom-stack    # some operators only accept SMs with release label; remove if not required
+spec:
+  selector:
+    matchLabels:
+      app: ipo-notifier         # must match your Service's labels (change if needed)
+  namespaceSelector:
+    matchNames:
+      - default                 # namespace of your Service/pods
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      honorLabels: true
+

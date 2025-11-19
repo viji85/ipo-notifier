@@ -1,0 +1,115 @@
+# notifier.py
+import os
+import logging
+import json
+import requests
+
+logger = logging.getLogger("ipo-notifier.notifier")
+logger.setLevel(logging.INFO)
+
+# optional: try to import Secret Manager client if available
+try:
+    from google.cloud import secretmanager
+    _SM_CLIENT = secretmanager.SecretManagerServiceClient()
+except Exception:
+    _SM_CLIENT = None
+
+def _access_secret(secret_name: str):
+    """
+    Try to access secret from environment first, then Secret Manager if available.
+    Returns str or None.
+    """
+    # check environment
+    v = os.environ.get(secret_name)
+    if v:
+        return v
+    # try secret manager
+    if _SM_CLIENT:
+        try:
+            project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCLOUD_PROJECT")
+            if not project:
+                # try gcloud config value
+                try:
+                    import subprocess
+                    project = subprocess.check_output(["gcloud", "config", "get-value", "project"]).decode().strip()
+                except Exception:
+                    project = None
+            if project:
+                name = f"projects/{project}/secrets/{secret_name}/versions/latest"
+                resp = _SM_CLIENT.access_secret_version(name=name)
+                payload = resp.payload.data.decode("utf-8")
+                return payload
+        except Exception as e:
+            logger.debug("Secret Manager access failed for %s: %s", secret_name, e)
+    return None
+
+# ---------- notifier functions ----------
+def send_slack_message(webhook: str, text: str) -> dict:
+    if not webhook:
+        return {"ok": False, "error": "missing_slack_webhook"}
+    try:
+        headers = {"Content-Type": "application/json"}
+        payload = {"text": text}
+        r = requests.post(webhook, headers=headers, json=payload, timeout=10)
+        if r.status_code == 200:
+            logger.info("Slack message sent")
+            return {"ok": True, "status_code": r.status_code}
+        else:
+            logger.error("Slack send failed: %s %s", r.status_code, r.text)
+            return {"ok": False, "status_code": r.status_code, "body": r.text}
+    except Exception as e:
+        logger.exception("Slack send exception")
+        return {"ok": False, "error": str(e)}
+
+def send_whatsapp_twilio(sid: str, token: str, from_no: str, to_no: str, body: str) -> dict:
+    if not (sid and token and from_no and to_no):
+        return {"ok": False, "error": "twilio_config_missing"}
+    try:
+        url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
+        data = {
+            "From": f"whatsapp:{from_no}",
+            "To": f"whatsapp:{to_no}",
+            "Body": body
+        }
+        r = requests.post(url, data=data, auth=(sid, token), timeout=12)
+        if r.status_code in (200,201):
+            logger.info("WhatsApp (Twilio) message sent")
+            j = r.json() if r.text else {}
+            return {"ok": True, "status_code": r.status_code, "sid": j.get("sid")}
+        else:
+            logger.error("WhatsApp send failed: %s %s", r.status_code, r.text)
+            return {"ok": False, "status_code": r.status_code, "body": r.text}
+    except Exception as e:
+        logger.exception("WhatsApp send exception")
+        return {"ok": False, "error": str(e)}
+
+def send_to_all(slack_msg: str=None, whatsapp_msg: str=None) -> dict:
+    """
+    Send slack_msg to Slack (webhook) and whatsapp_msg to Twilio WhatsApp.
+    Will attempt to read credentials (env -> Secret Manager).
+    """
+    results = {"slack": None, "whatsapp": None}
+
+    # Slack
+    slack_webhook = _access_secret("SLACK_WEBHOOK")
+    if slack_msg:
+        res = send_slack_message(slack_webhook, slack_msg)
+        results["slack"] = res
+    else:
+        results["slack"] = {"ok": False, "error": "no_message"}
+
+    # WhatsApp via Twilio
+    tw_sid = _access_secret("TWILIO_SID")
+    tw_token = _access_secret("TWILIO_TOKEN")
+    tw_from = _access_secret("TWILIO_WHATSAPP_FROM")
+    tw_to = _access_secret("TWILIO_WHATSAPP_TO")
+
+    if whatsapp_msg:
+        res2 = send_whatsapp_twilio(tw_sid, tw_token, tw_from, tw_to, whatsapp_msg)
+        results["whatsapp"] = res2
+    else:
+        results["whatsapp"] = {"ok": False, "error": "no_message"}
+
+    logger.info("Notification results: %s", results)
+    return results
+

@@ -1,0 +1,118 @@
+# main.py
+import os
+import logging
+import time
+from flask import Flask, jsonify, request
+from prometheus_client import make_wsgi_app
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+
+#from scraper import Scraper
+from scraper_playwright import PlayScraper
+#from notifier import Notifier
+from metrics import metrics
+from config import get_config
+from storage import Storage
+from gcp_metrics import write_ipo_scrape_metric
+import os
+from scraper_playwright import PlayScraper
+from config import get_config
+from scraper_playwright import PlayScraper
+from notifier import send_to_all
+
+cfg = get_config()   # ✅ this creates the cfg object
+scraper = PlayScraper(cfg)
+
+scraper = PlayScraper(cfg)
+project_id = os.environ.get("GOOGLE_CLOUD_PROJECT", "codeviji1985")
+# after scrape:
+write_ipo_scrape_metric(1)   # success
+# or on exception:
+write_ipo_scrape_metric(0)   # failure
+
+
+cfg = get_config()
+
+logging.basicConfig(level=cfg.log_level)
+logger = logging.getLogger("ipo-notifier")
+
+app = Flask(__name__)
+
+# Expose Prometheus metrics at /metrics
+app.wsgi_app = DispatcherMiddleware(app.wsgi_app, {
+    '/metrics': make_wsgi_app()
+})
+
+#scraper = Scraper(cfg)
+scraper = PlayScraper(cfg)
+#notifier = Notifier(cfg)
+
+# ...
+#results = send_to_all(slack_msg=message, whatsapp_msg=None)
+slack_msg = scraper.format_summary(changes, destination="slack")
+whatsapp_msg = scraper.format_summary(changes, destination="whatsapp")
+results = send_to_all(slack_msg=slack_msg, whatsapp_msg=whatsapp_msg)
+
+# results is a dict: {"slack": {...}, "whatsapp": {...}}
+# decide ok/resp for compatibility:
+ok = results.get("slack", {}).get("ok", False) or results.get("whatsapp", {}).get("ok", False)
+resp = results
+
+storage = Storage(cfg) if cfg.storage_enabled else None
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok"}), 200
+@app.route("/run-scrape", methods=["POST"])
+def run_scrape():
+    try:
+        logger.info("Starting scrape run...")
+
+        # 1️⃣ Run the scraper
+        ipos = scraper.scrape_dashboard()
+
+        # 2️⃣ Use `ipos` as your list of changes for now
+        changes = ipos  # you can later filter to only "new" or "updated" ones
+
+        # 3️⃣ If there are no IPOs, skip notification
+        if not changes:
+            logger.info("No significant changes detected; skipping notification.")
+            return jsonify({
+                "status": "ok",
+                "ipos_found": 0,
+                "notifications": None
+            })
+
+        # 4️⃣ Build formatted messages
+        slack_msg = scraper.format_summary(changes, destination="slack")
+        whatsapp_msg = scraper.format_summary(changes, destination="whatsapp")
+
+        # 5️⃣ Send both Slack and WhatsApp messages
+        from notifier import send_to_all
+        results = send_to_all(slack_msg=slack_msg, whatsapp_msg=whatsapp_msg)
+
+        # 6️⃣ Log results and respond
+        ok = results.get("slack", {}).get("ok", False) or results.get("whatsapp", {}).get("ok", False)
+        if ok:
+            logger.info("✅ Notifications sent successfully: %s", results)
+        else:
+            logger.warning("⚠️ Notification delivery failed: %s", results)
+
+        return jsonify({
+            "status": "ok",
+            "ipos_found": len(changes),
+            "notifications": results
+        })
+
+    except Exception as e:
+        logger.exception("Scrape run failed")
+        return jsonify({
+            "status": "error",
+            "reason": str(e)
+        }), 500
+
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    app.run(host="0.0.0.0", port=port)
+

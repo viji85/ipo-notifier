@@ -1,0 +1,61 @@
+# gcp_metrics.py
+import time
+import logging
+import os
+
+logger = logging.getLogger("ipo-notifier.gcp_metrics")
+
+def _get_project_id():
+    # prefer env var (set on VM or in Cloud Run). Fallback to metadata server on GCE.
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT")
+    if project:
+        return project
+    try:
+        import requests
+        md = requests.get("http://metadata.google.internal/computeMetadata/v1/project/project-id",
+                          headers={"Metadata-Flavor": "Google"}, timeout=1)
+        if md.ok:
+            return md.text
+    except Exception:
+        pass
+    return None
+
+def write_ipo_scrape_metric(value: float):
+    """
+    Write a single data point to custom.googleapis.com/ipo_scrape_success.
+    value: 1.0 for success, 0.0 for failure.
+    This function is defensive: it logs errors rather than raising (so your scraper never crashes).
+    """
+    try:
+        project_id = _get_project_id()
+        if not project_id:
+            logger.debug("No GCP project id available; skipping Cloud Monitoring metric write.")
+            return False
+
+        from google.cloud import monitoring_v3
+        client = monitoring_v3.MetricServiceClient()
+        project_name = f"projects/{project_id}"
+
+        series = monitoring_v3.TimeSeries()
+        series.metric.type = "custom.googleapis.com/ipo_scrape_success"
+        # optional label to identify job/source
+        series.metric.labels["job"] = "scraper"
+        # use global resource to keep it simple (or change to gce_instance if you want VM labels)
+        series.resource.type = "global"
+
+        now = time.time()
+        seconds = int(now)
+        nanos = int((now - seconds) * 10**9)
+        point = monitoring_v3.Point({
+            "interval": {"end_time": {"seconds": seconds, "nanos": nanos}},
+            "value": {"double_value": float(value)},
+        })
+        series.points = [point]
+
+        client.create_time_series(name=project_name, time_series=[series])
+        logger.debug("Wrote metric custom.googleapis.com/ipo_scrape_success=%s", value)
+        return True
+    except Exception as e:
+        logger.exception("Failed to write Cloud Monitoring metric: %s", e)
+        return False
+

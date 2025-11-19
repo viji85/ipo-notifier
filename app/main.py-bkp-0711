@@ -1,0 +1,163 @@
+# main.py  (cloud-run-friendly, minimal changes)
+import logging
+import os
+from typing import Optional
+
+# don't fetch secrets at import time (Cloud Run/Gunicorn imports module).
+# We'll fetch lazily inside handlers or when running as script.
+from secrets_loader import fetch_and_export_secrets
+
+from flask import Flask, jsonify
+from config import get_config
+from scraper_playwright import PlayScraper
+from notifier import send_to_all
+
+app = Flask(__name__)
+logger = logging.getLogger("ipo-notifier")
+logging.basicConfig(level=logging.INFO)
+
+# Project constant (kept from original)
+PROJECT = "codeviji1985"
+
+# Lazy-initialized globals
+_cfg = None
+_scraper: Optional[PlayScraper] = None
+
+
+def ensure_secrets_and_scraper():
+    """
+    Ensure secrets are exported and scraper is initialized.
+    - This is intentionally lazy so module import remains lightweight for Cloud Run.
+    - On VM local runs (python main.py) this will still fetch secrets as before.
+    """
+    global _cfg, _scraper
+
+    # fetch secrets only once
+    try:
+        # fetch_and_export_secrets may rely on gcloud credentials / scopes.
+        # We call it here rather than at import time to avoid causing failures during import.
+        fetch_and_export_secrets(PROJECT)
+    except Exception:
+        logger.exception("fetch_and_export_secrets failed (continuing; ensure envs are set if required)")
+
+    # initialize config and scraper if not already done
+    try:
+        if _cfg is None:
+            _cfg = get_config()
+    except Exception:
+        logger.exception("get_config() failed; proceeding with defaults")
+        _cfg = None
+
+    try:
+        if _scraper is None:
+            # instantiate scraper; use headless True (requests fallback used on Cloud Run)
+            _scraper = PlayScraper(headless=True)
+    except Exception:
+        logger.exception("Failed to instantiate PlayScraper")
+        _scraper = None
+
+
+@app.route("/run", methods=["GET", "POST"])
+def run_scraper():
+    from scraper_playwright import PlayScraper
+    import logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger("ipo-notifier")
+
+    logger.info("Cloud Run /run endpoint triggered")
+
+    # Step 1: Initialize scraper and fetch data
+    s = PlayScraper(headless=True)
+    recs = s.scrape_dashboard()
+    enriched = s.enrich_with_details(recs)
+
+    # Step 2: Send notifications
+    try:
+        from notifier import send_to_all  # your existing function
+        msg = s.format_summary(enriched, destination="slack")
+        results = send_to_all(msg)
+        logger.info("Notification results: %s", results)
+    except Exception as e:
+        logger.exception("Notifier failed: %s", e)
+
+    return "OK\n", 200
+
+
+@app.route("/run-scrape", methods=["POST"])
+def run_scrape():
+    """
+    Original POST-based endpoint kept intact. Uses lazy init.
+    """
+    try:
+        logger.info("Starting scrape run...")
+        ensure_secrets_and_scraper()
+        s = _scraper or PlayScraper(headless=True)
+
+        ipos = s.scrape_dashboard()
+        changes = ipos  # treat fetched IPOs as "changes" for now
+
+        if not changes:
+            logger.info("No significant changes detected; skipping notification.")
+            return jsonify({
+                "status": "ok",
+                "ipos_found": 0,
+                "notifications": None
+            })
+
+        enriched = s.enrich_with_details(changes, parallel=4)
+
+        # Build notification payloads: choose table format (monospace) or emoji summary
+        # Use table for Slack + WhatsApp (adjust as you prefer)
+        table_msg_slack = s.format_table_notification(enriched, destination="slack")
+        table_msg_wa = s.format_table_notification(enriched, destination="whatsapp")
+
+        results = send_to_all(slack_msg=table_msg_slack, whatsapp_msg=table_msg_wa)
+
+        ok = results.get("slack", {}).get("ok", False) or results.get("whatsapp", {}).get("ok", False)
+        if ok:
+            logger.info("✅ Notifications sent successfully: %s", results)
+        else:
+            logger.warning("⚠️ Notification delivery failed: %s", results)
+
+        return jsonify({
+            "status": "ok",
+            "ipos_found": len(changes),
+            "notifications": results
+        })
+    except Exception as e:
+        logger.exception("Scrape run failed")
+        return jsonify({
+            "status": "error",
+            "reason": str(e)
+        }), 500
+
+
+# Standalone run-once path (keeps prior behavior)
+if __name__ == "__main__":
+    # fetch secrets and initialize scraper exactly as before when run locally
+    ensure_secrets_and_scraper()
+
+    # Run one scrape on startup (similar to previous script)
+    # Note: use the lazily created _scraper
+    s = _scraper or PlayScraper(headless=True)
+    ipos = s.scrape_dashboard()
+
+    if not ipos:
+        logger.info("No IPOs found, skipping notifications.")
+    else:
+        enriched = s.enrich_with_details(ipos, parallel=4)
+        df = s.to_dataframe(enriched)
+        try:
+            df.to_csv("/tmp/ipo_latest.csv", index=False)
+            logger.info("Saved enriched IPO data to /tmp/ipo_latest.csv")
+        except Exception:
+            logger.exception("Failed to write CSV")
+
+        slack_msg = s.format_summary(enriched, destination="slack")
+        whatsapp_msg = s.format_summary(enriched, destination="whatsapp")
+        results = send_to_all(slack_msg=slack_msg, whatsapp_msg=whatsapp_msg)
+        logger.info("Notification results: %s", results)
+
+    # start flask server (same as before for local testing)
+    app.run(host="0.0.0.0", port=8080)
+

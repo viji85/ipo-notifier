@@ -1,0 +1,18 @@
+displayName: "IPO Scrape Failure Policy"
+combiner: "OR"
+conditions:
+  - displayName: "IPO Scrape Failure (ipo_scrape_success < 1)"
+    conditionThreshold:
+      filter: 'metric.type="custom.googleapis.com/ipo_scrape_success" AND resource.type="gce_instance"'
+      comparison: COMPARISON_LT
+      thresholdValue: 1
+      duration: 120s
+      aggregations:
+        - alignmentPeriod: 60s
+          perSeriesAligner: ALIGN_MEAN
+      trigger:
+        count: 1
+notificationChannels:
+  - "projects/codeviji1985/notificationChannels/12480209561557772518"
+enabled: true
+

@@ -1,0 +1,21 @@
+# ipo-notifier-servicemonitor-gmp.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ipo-notifier-servicemonitor-gmp
+  namespace: monitoring
+  labels:
+    release: managed-prometheus       # important for GMP to pick it up
+spec:
+  selector:
+    matchLabels:
+      app: ipo-notifier
+  namespaceSelector:
+    matchNames:
+      - default
+  endpoints:
+    - port: metrics
+      interval: 15s
+      path: /metrics
+      honorLabels: true
+

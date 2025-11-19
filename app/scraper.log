@@ -1,0 +1,63 @@
+[Thu Nov  6 15:05:48 UTC 2025] Starting IPO scraper
+INFO:ipo-notifier.scraper_playwright:Playwright: attempting to render https://www.chittorgarh.com/ipo/ipo_dashboard.asp
+WARNING:ipo-notifier.scraper_playwright:Playwright navigation timed out; continuing with current DOM
+INFO:ipo-notifier.scraper_playwright:Mainboard parser: chose table index=1 by exact header match headers=['company name', 'open', 'close', 'status']
+INFO:ipo-notifier.scraper_playwright:Filtered 5 active IPOs (current/upcoming) from 9 total tables.
+INFO:ipo-notifier.scraper_playwright:Starting enrichment of 5 IPOs
+INFO:ipo-notifier.scraper_playwright:Investorgain: rendering page with Playwright
+INFO:ipo-notifier.scraper_playwright:Fetched 32 GMP entries from investorgain (parsed tables)
+INFO:ipo-notifier.scraper_playwright:Integrating 32 GMP entries from Investorgain
+INFO:ipo-notifier.scraper_playwright:Integrating 4 Issue Price entries from Moneycontrol
+INFO:ipo-notifier.scraper_playwright:Completed enrichment
+INFO:ipo-notifier:Saved enriched IPO data to /tmp/ipo_latest.csv
+INFO:ipo-notifier.notifier:Slack message sent
+INFO:ipo-notifier.notifier:WhatsApp (Twilio) message sent
+INFO:ipo-notifier:Notification results: {'slack': {'ok': True, 'status_code': 200}, 'whatsapp': {'ok': True, 'status_code': 201, 'sid': 'SMab53ac090d8fe55118127e84e84dfe94'}}
+ * Serving Flask app 'main'
+ * Debug mode: off
+Address already in use
+Port 8080 is in use by another program. Either identify and stop that program, or start the server with a different port.
+[Thu Nov  6 15:07:06 UTC 2025] IPO scraper completed
+[Thu Nov  6 15:30:01 UTC 2025] Starting IPO scraper
+INFO:ipo-notifier.scraper_playwright:Playwright: attempting to render https://www.chittorgarh.com/ipo/ipo_dashboard.asp
+INFO:ipo-notifier.scraper_playwright:Mainboard parser: chose table index=1 by exact header match headers=['company name', 'open', 'close', 'status']
+INFO:ipo-notifier.scraper_playwright:Filtered 5 active IPOs (current/upcoming) from 9 total tables.
+INFO:ipo-notifier.scraper_playwright:Starting enrichment of 5 IPOs
+INFO:ipo-notifier.scraper_playwright:Investorgain: rendering page with Playwright
+INFO:ipo-notifier.scraper_playwright:Fetched 32 GMP entries from investorgain (parsed tables)
+INFO:ipo-notifier.scraper_playwright:Integrating 32 GMP entries from Investorgain
+INFO:ipo-notifier.scraper_playwright:Integrating 4 Issue Price entries from Moneycontrol
+INFO:ipo-notifier.scraper_playwright:Completed enrichment
+INFO:ipo-notifier:Saved enriched IPO data to /tmp/ipo_latest.csv
+INFO:ipo-notifier.notifier:Slack message sent
+INFO:ipo-notifier.notifier:WhatsApp (Twilio) message sent
+INFO:ipo-notifier:Notification results: {'slack': {'ok': True, 'status_code': 200}, 'whatsapp': {'ok': True, 'status_code': 201, 'sid': 'SMfcca533fe306302e02001de4b790f3fc'}}
+ * Serving Flask app 'main'
+ * Debug mode: off
+Address already in use
+Port 8080 is in use by another program. Either identify and stop that program, or start the server with a different port.
+[Thu Nov  6 15:31:12 UTC 2025] IPO scraper completed
+[Thu Nov  6 16:00:01 UTC 2025] Starting IPO scraper
+INFO:ipo-notifier.secrets_loader:Fetched secret SLACK_WEBHOOK from Secret Manager
+INFO:ipo-notifier.secrets_loader:Fetched secret TWILIO_SID from Secret Manager
+INFO:ipo-notifier.secrets_loader:Fetched secret TWILIO_TOKEN from Secret Manager
+INFO:ipo-notifier.secrets_loader:Fetched secret TWILIO_WHATSAPP_FROM from Secret Manager
+INFO:ipo-notifier.secrets_loader:Fetched secret TWILIO_WHATSAPP_TO from Secret Manager
+INFO:ipo-notifier.scraper_playwright:Playwright: attempting to render https://www.chittorgarh.com/ipo/ipo_dashboard.asp
+INFO:ipo-notifier.scraper_playwright:Mainboard parser: chose table index=1 by exact header match headers=['company name', 'open', 'close', 'status']
+INFO:ipo-notifier.scraper_playwright:Filtered 5 active IPOs (current/upcoming) from 9 total tables.
+INFO:ipo-notifier.scraper_playwright:Starting enrichment of 5 IPOs
+INFO:ipo-notifier.scraper_playwright:Investorgain: rendering page with Playwright
+INFO:ipo-notifier.scraper_playwright:Fetched 32 GMP entries from investorgain (parsed tables)
+INFO:ipo-notifier.scraper_playwright:Integrating 32 GMP entries from Investorgain
+INFO:ipo-notifier.scraper_playwright:Integrating 4 Issue Price entries from Moneycontrol
+INFO:ipo-notifier.scraper_playwright:Completed enrichment
+INFO:ipo-notifier:Saved enriched IPO data to /tmp/ipo_latest.csv
+WARNING:ipo-notifier.notifier:SLACK_WEBHOOK not configured
+WARNING:ipo-notifier.notifier:Twilio/WhatsApp config incomplete
+INFO:ipo-notifier:Notification results: {'slack': {'ok': False, 'error': 'missing_slack_webhook'}, 'whatsapp': {'ok': False, 'error': 'twilio_config_missing'}}
+ * Serving Flask app 'main'
+ * Debug mode: off
+Address already in use
+Port 8080 is in use by another program. Either identify and stop that program, or start the server with a different port.
+[Thu Nov  6 16:00:59 UTC 2025] IPO scraper completed

@@ -1,0 +1,22 @@
+kubectl apply -f - <<'EOF'
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ipo-notifier-latency
+  namespace: default
+spec:
+  groups:
+  - name: ipo-notifier.rules
+    rules:
+    - alert: HighLatency95
+      expr: |
+        histogram_quantile(0.95, sum(rate(ipo_request_latency_seconds_bucket[5m])) by (le)) > 0.5
+      for: 5m
+      labels:
+        severity: warning
+        service: ipo-notifier
+      annotations:
+        summary: "95th percentile latency >500 ms for ipo-notifier"
+        description: "95th percentile latency is {{ $value }}s (threshold 0.5s)"
+EOF
+

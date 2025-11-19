@@ -1,0 +1,100 @@
+# scraper_playwright.py
+import logging
+import re
+from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright, TimeoutError as PlayTimeout
+from datetime import datetime
+from typing import List, Dict
+
+logger = logging.getLogger("ipo-notifier.scraper_playwright")
+URL = "https://www.chittorgarh.com/ipo/ipo_dashboard.asp"
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0 Safari/537.36"
+
+class PlayScraper:
+    def __init__(self, cfg=None, headless: bool=True):
+        self.cfg = cfg
+        self.headless = headless
+        self.timeout = getattr(cfg, "http_timeout", 15000) if cfg else 15000
+
+    def scrape_dashboard(self) -> List[Dict]:
+        logger.info("Playwright: launching browser to fetch %s", URL)
+        results = []
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=self.headless)
+            page = browser.new_page(user_agent=DEFAULT_USER_AGENT)
+            try:
+                page.goto(URL, wait_until="networkidle", timeout=self.timeout)
+            except PlayTimeout:
+                logger.warning("Playwright: navigation timed out, attempting to continue with current DOM")
+            # optional: wait for a specific selector if you know one, e.g. a table or known class
+            try:
+                page.wait_for_selector("table", timeout=5000)
+            except PlayTimeout:
+                logger.debug("No <table> detected within timeout; proceeding to grab page content")
+
+            html = page.content()
+            browser.close()
+
+        # parse rendered HTML with BeautifulSoup using heuristics similar to previous parser
+        soup = BeautifulSoup(html, "html.parser")
+        tables = []
+        for table in soup.find_all("table"):
+            header_text = " ".join([th.get_text(" ", strip=True).lower() for th in table.find_all("th")])
+            if any(k in header_text for k in ("company", "gmp", "price band", "issue", "open", "close")):
+                tables.append(table)
+        if not tables:
+            tables = sorted(soup.find_all("table"), key=lambda t: len(t.find_all("tr")), reverse=True)[:2]
+
+        for table in tables:
+            for tr in table.find_all("tr"):
+                cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
+                if not cols:
+                    continue
+                text = " ".join(cols).lower()
+                # heuristics: row with date or price-band or gmp
+                if len(cols) >= 3 and (re.search(r'\d{1,2}[-/]\w{3}[-/]\d{4}', text) or "gmp" in text or re.search(r'\d+\s*-\s*\d+', text)):
+                    company = cols[0]
+                    issue_type = cols[1] if len(cols) > 1 else ""
+                    open_date = close_date = None
+                    m = re.search(r'(\d{1,2}[-/]\w{3}[-/]\d{4})(?:\s*[-–to]+\s*(\d{1,2}[-/]\w{3}[-/]\d{4}))?', text)
+                    if m:
+                        open_date = self._to_iso(m.group(1))
+                        if m.group(2):
+                            close_date = self._to_iso(m.group(2))
+                    price_band = next((c for c in cols if re.search(r'\d+\s*-\s*\d+', c)), "")
+                    gmp = next((c for c in reversed(cols) if re.match(r'^[+-]?\d+(\.\d+)?$', c.strip()) or "gmp" in c.lower()), "")
+                    link_tag = tr.find("a", href=True)
+                    review_link = None
+                    if link_tag:
+                        href = link_tag["href"]
+                        review_link = href if href.startswith("http") else "https://www.chittorgarh.com" + href
+                    results.append({
+                        "company": company,
+                        "issue_type": issue_type,
+                        "open_date": open_date,
+                        "close_date": close_date,
+                        "price_band": price_band,
+                        "gmp": gmp,
+                        "review_link": review_link,
+                        "raw": cols
+                    })
+        # dedupe
+        seen = set()
+        final = []
+        for r in results:
+            key = (r.get("company"), r.get("open_date"))
+            if key not in seen:
+                seen.add(key)
+                final.append(r)
+        logger.info("Playwright parsed %d entries", len(final))
+        return final
+
+    def _to_iso(self, s: str):
+        s = s.strip()
+        for fmt in ("%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y"):
+            try:
+                return datetime.strptime(s, fmt).date().isoformat()
+            except Exception:
+                continue
+        return s
+

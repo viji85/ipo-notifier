@@ -1,0 +1,17 @@
+NAME                                                 AGE
+ipo-notifier-servicemonitor                          5h
+ipo-notifier-servicemonitor-gmp                      16m
+ipo-notifier-sm                                      6h33m
+kube-prom-stack-grafana                              10h
+kube-prom-stack-kube-prome-alertmanager              10h
+kube-prom-stack-kube-prome-apiserver                 10h
+kube-prom-stack-kube-prome-coredns                   10h
+kube-prom-stack-kube-prome-kube-controller-manager   10h
+kube-prom-stack-kube-prome-kube-etcd                 10h
+kube-prom-stack-kube-prome-kube-proxy                10h
+kube-prom-stack-kube-prome-kube-scheduler            10h
+kube-prom-stack-kube-prome-kubelet                   10h
+kube-prom-stack-kube-prome-operator                  10h
+kube-prom-stack-kube-prome-prometheus                10h
+kube-prom-stack-kube-state-metrics                   10h
+kube-prom-stack-prometheus-node-exporter             10h

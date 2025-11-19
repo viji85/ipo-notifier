@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+gmp-exporter-key.json
+*.pem
+*.key
+.idea/
+.vscode/
+.envrc
+.DS_Store
+

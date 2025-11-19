@@ -1,0 +1,21 @@
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: ipo-notifier-cloudrun
+  namespace: gmp-system
+spec:
+  selector:
+    matchLabels:
+      # This selector doesn’t matter much for external endpoints
+      app: managed-prometheus-collector
+  endpoints:
+  - interval: 60s
+    path: /metrics
+    scheme: https
+    tlsConfig:
+      insecureSkipVerify: true
+    staticConfigs:
+    - targets:
+      - ipo-notifier-991763900113.us-central1.run.app
+      labels:
+        job: ipo-notifier-cloudrun

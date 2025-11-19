@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ipo-notifier-servicemonitor-gmp
+  namespace: monitoring
+  labels:
+    release: managed-prometheus         # for GMP collector (common label) — adjust if your stack uses different label
+spec:
+  namespaceSelector:
+    matchNames:
+      - default
+  selector:
+    matchLabels:
+      app: ipo-notifier
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      honorLabels: true
+
